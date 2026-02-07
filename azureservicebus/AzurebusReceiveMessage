@@ -1,0 +1,96 @@
+using Azure.Messaging.ServiceBus;
+using System.Text.Json;
+
+public class ServiceBusMessageReceiver
+{
+    private readonly ServiceBusClient _client;
+    private readonly string _queueOrSubscriptionName;
+
+    public ServiceBusMessageReceiver(string connectionString, string queueOrSubscriptionName)
+    {
+        _client = new ServiceBusClient(connectionString);
+        _queueOrSubscriptionName = queueOrSubscriptionName;
+    }
+
+    public async Task StartReceivingAsync(CancellationToken cancellationToken)
+    {
+        var options = new ServiceBusProcessorOptions
+        {
+            // 🔑 Advanced settings
+            AutoCompleteMessages = false,                 // manual control
+            MaxConcurrentCalls = 5,                       // parallel processing
+            PrefetchCount = 20,                            // performance boost
+            MaxAutoLockRenewalDuration = TimeSpan.FromMinutes(5)
+        };
+
+        // ⚠️ If using sessions → use CreateSessionProcessor instead
+        ServiceBusProcessor processor =
+            _client.CreateProcessor(_queueOrSubscriptionName, options);
+
+        processor.ProcessMessageAsync += ProcessMessageHandler;
+        processor.ProcessErrorAsync += ProcessErrorHandler;
+
+        await processor.StartProcessingAsync(cancellationToken);
+
+        Console.WriteLine("🟢 Service Bus Receiver started");
+
+        // Keep alive until cancellation
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+    }
+
+    private async Task ProcessMessageHandler(ProcessMessageEventArgs args)
+    {
+        ServiceBusReceivedMessage message = args.Message;
+
+        try
+        {
+            Console.WriteLine("📩 Message received");
+            Console.WriteLine($"MessageId      : {message.MessageId}");
+            Console.WriteLine($"CorrelationId  : {message.CorrelationId}");
+            Console.WriteLine($"ContentType    : {message.ContentType}");
+
+            string body = message.Body.ToString();
+
+            if (message.ContentType == "application/json")
+            {
+                var payload = JsonSerializer.Deserialize<object>(body);
+                Console.WriteLine($"Payload        : {body}");
+            }
+            else
+            {
+                Console.WriteLine($"Body           : {body}");
+            }
+
+            // ✅ Business logic here
+            await HandleBusinessLogicAsync(body);
+
+            // ✅ Complete message
+            await args.CompleteMessageAsync(message);
+        }
+        catch (Exception ex)
+        {
+            // ☠️ Dead-letter on failure
+            await args.DeadLetterMessageAsync(
+                message,
+                "ProcessingFailed",
+                ex.Message
+            );
+        }
+    }
+
+    private Task ProcessErrorHandler(ProcessErrorEventArgs args)
+    {
+        Console.WriteLine("❌ Error occurred");
+        Console.WriteLine($"Entity Path : {args.EntityPath}");
+        Console.WriteLine($"Error       : {args.Exception.Message}");
+
+        return Task.CompletedTask;
+    }
+
+    private Task HandleBusinessLogicAsync(string body)
+    {
+        // Simulate processing
+        Console.WriteLine("⚙️ Processing message...");
+        return Task.Delay(500);
+    }
+}
